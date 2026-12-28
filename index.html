@@ -1522,7 +1522,7 @@
         <div class="brand-icon" aria-hidden="true"><img src="icon.svg" alt="" width="50" height="50" /></div>
         <div class="brand-text">
           <h1>无水印一键解析</h1>
-          <p>X / IG / 抖音 / B站 / 小红书 / Threads</p>
+          <p>X / IG / 抖音 / B站 / 小红书 / 微博 / Threads</p>
         </div>
       </div>
     </header>
@@ -1544,7 +1544,7 @@
         <div class="textarea-wrap">
           <textarea
             id="linkInput"
-            placeholder="直接粘贴整段分享文案也可以哦～自动提取 X、Instagram、Threads、抖音、B站、小红书链接"
+            placeholder="直接粘贴整段分享文案也可以哦～自动提取 X、Instagram、Threads、抖音、B站、小红书、微博链接"
             autocomplete="off"
             spellcheck="false"
           ></textarea>
@@ -1581,6 +1581,7 @@
             <span class="chip">抖音</span>
             <span class="chip">哔哩哔哩</span>
             <span class="chip">小红书</span>
+            <span class="chip">微博</span>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <button type="button" class="help-toggle btn-clear-deep" id="btnClearInput" style="display:none;">清空</button>
@@ -1597,7 +1598,7 @@
           <strong>各平台纯前端解析说明：</strong>
           <ul>
             <li><strong>推特 / X（直连可用）：</strong>通过公开接口直接解析原图（<code>?name=orig</code>）与多画质视频，失败自动切备用接口。</li>
-            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置云端解析，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
+            <li><strong>IG / Threads / 抖音 / B站 / 小红书 / 微博：</strong>支持从分享文案自动提取干净链接；但这 6 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置云端解析，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
             <li><strong>暂不支持：</strong>私密账号（锁推 / 私密帖）、已删除内容以及 IG 快拍（Stories）。</li>
             <li><strong>手机保存：</strong>下载直接抓取文件流并触发保存，同时提供「点此手动保存」与「系统分享 / 存相册」备用按钮。</li>
             <li><strong>设置：</strong>底栏「设置」里可开解析后自动保存、高清优先、同时保存封面，开关会记在本机浏览器里。</li>
@@ -1801,7 +1802,8 @@
         threads: 'Threads',
         douyin: '抖音',
         bilibili: '哔哩哔哩',
-        xiaohongshu: '小红书'
+        xiaohongshu: '小红书',
+        weibo: '微博'
       };
 
       const PLATFORM_SHORT = {
@@ -1810,7 +1812,8 @@
         threads: 'Threads',
         douyin: '抖音',
         bilibili: 'B站',
-        xiaohongshu: '小红书'
+        xiaohongshu: '小红书',
+        weibo: '微博'
       };
 
       // App State
@@ -2169,7 +2172,7 @@
       // Platform-based backend routing: domestic platforms prefer the
       // built-in domestic helper; overseas platforms use the built-in
       // overseas helper. Addresses are built in, not user-configurable.
-      const DOMESTIC_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili'];
+      const DOMESTIC_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili', 'weibo'];
       function backendFor(platform) {
         if (DOMESTIC_PLATFORMS.includes(platform) && state.cnProxyUrl) return state.cnProxyUrl;
         return state.proxyUrl;
@@ -2220,7 +2223,7 @@
           candidates.push(cleanUrlTrailing(match[0]));
         }
         if (candidates.length === 0) {
-          const bareRegex = /(?:^|\s)((?:www\.|mobile\.|m\.|v\.)?(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|instagram\.com|instagr\.am|threads\.net|threads\.com|douyin\.com|iesdouyin\.com|bilibili\.com|b23\.tv|xiaohongshu\.com|xhslink\.com|t\.co)\/[^\s<>"{}|\\^`[\]]+)/gi;
+          const bareRegex = /(?:^|\s)((?:www\.|mobile\.|m\.|v\.)?(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|instagram\.com|instagr\.am|threads\.net|threads\.com|douyin\.com|iesdouyin\.com|bilibili\.com|b23\.tv|xiaohongshu\.com|xhslink\.com|weibo\.com|m\.weibo\.cn|t\.cn|t\.co)\/[^\s<>"{}|\\^`[\]]+)/gi;
           while ((match = bareRegex.exec(text)) !== null) {
             candidates.push('https://' + cleanUrlTrailing(match[1]));
           }
@@ -2404,6 +2407,15 @@
               normalizedUrl: `https://www.xiaohongshu.com/explore/${xhsFull[1]}`,
               label: '已识别 小红书笔记'
             };
+          }
+
+          // 10. 微博 (Weibo): 正文链 / 移动链 / 视频链 / t.cn 分享短链
+          if (/https?:\/\/t\.cn\/[A-Za-z0-9]+/i.test(rawUrl)) {
+            return { platform: 'weibo', isShort: true, postId: '', rawUrl, normalizedUrl: rawUrl, label: '已识别 微博分享短链' };
+          }
+          const wbMatch = rawUrl.match(/https?:\/\/(?:www\.|m\.|video\.)?weibo\.(?:com|cn)\/(?:tv\/show\/1034(?::|%3A)[0-9A-Za-z]+|status\/\d+|detail\/\d+|\d+\/[0-9A-Za-z]+|show\?fid=1034(?::|%3A)[0-9A-Za-z]+)/i);
+          if (wbMatch) {
+            return { platform: 'weibo', isShort: false, postId: '', rawUrl, normalizedUrl: rawUrl, label: '已识别 微博帖子' };
           }
         }
 
@@ -3316,6 +3328,18 @@
         };
       }
 
+      async function parseWeibo(target) {
+        const backend = backendFor('weibo');
+        if (backend) return await parseViaCustomProxy(target, backend);
+        throw {
+          badge: '微博跨域与访客验证限制',
+          title: '纯前端静态网页无法直接解析微博',
+          desc: '微博对未登录访客有验证、接口也不开放跨域，纯前端无法直接提取原图和视频。\n\n你可以点击下方按钮复制提取出的干净链接，请稍后再试。',
+          rawUrl: target.rawUrl,
+          warn: true
+        };
+      }
+
       // UI State Helpers
       function hideFeedbackSections() {
         el.loadingCard.classList.remove('show');
@@ -4024,7 +4048,7 @@
           showNotice({
             badge: '暂不支持',
             title: '暂不支持解析该网站链接',
-            desc: `当前支持识别 X（推特）、Instagram、Threads、抖音、哔哩哔哩、小红书链接。识别到的地址：${target.rawUrl}`,
+            desc: `当前支持识别 X（推特）、Instagram、Threads、抖音、哔哩哔哩、小红书、微博链接。识别到的地址：${target.rawUrl}`,
             rawUrl: target.rawUrl,
             warn: true
           });
@@ -4050,6 +4074,8 @@
             post = await parseBilibili(target);
           } else if (target.platform === 'xiaohongshu') {
             post = await parseXiaohongshu(target);
+          } else if (target.platform === 'weibo') {
+            post = await parseWeibo(target);
           } else {
             throw { badge: '暂不支持', title: '未识别的平台类型', desc: target.rawUrl, rawUrl: target.rawUrl, warn: true };
           }

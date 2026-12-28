@@ -1,5 +1,5 @@
 // 一键解析 · 国内小助手 (Tencent Cloud SCF Web 函数, Node.js 18+)
-// 国内平台：小红书 / 抖音 / 哔哩哔哩。海外平台（IG/脆/X）走 Cloudflare 海外小助手。
+// 国内平台：小红书 / 抖音 / 哔哩哔哩 / 微博。海外平台（IG/脆/X）走 Cloudflare 海外小助手。
 // POST /api/parse  {url, platform} -> {authorName, authorHandle, authorAvatar, text, postId, media:[...]}
 // GET  /api/media?u=<encoded media url>&name=<filename> -> proxied file with CORS + Content-Disposition
 // Only public pages are used. No cookies from the user, no login bypass.
@@ -917,16 +917,193 @@ async function parseXiaohongshu(origin, rawUrl) {
   };
 }
 
+/* ---------------- Weibo （微博） ----------------
+   Public posts only, no user login/cookie. Weibo gates even public
+   posts behind its anonymous "visitor" system, so the helper first
+   obtains a visitor cookie the same way a logged-out browser does
+   (passport genvisitor -> incarnate), caches it in memory, and
+   refreshes it when Weibo bounces us back to the visitor page.
+   Images: pic_infos.largest (/large/) is the original file, no
+   Weibo watermark (verified visually; an author's own burned-in
+   logo stays, as on every platform). Video: the TV component API
+   lists every quality; we keep only the highest. Some accounts
+   （微博视频号 with video_mark) have the corner badge burned into
+   every transcode Weibo serves — no clean original exists there,
+   so those are labelled honestly instead of passed off as clean. */
+let weiboVisitor = { cookie: '', at: 0 };
+async function weiboVisitorCookie(force) {
+  if (!force && weiboVisitor.cookie && Date.now() - weiboVisitor.at < 6 * 3600 * 1000) return weiboVisitor.cookie;
+  const jar = {};
+  const save = (res) => {
+    const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const c of list) { const kv = c.split(';')[0]; const i = kv.indexOf('='); if (i > 0) jar[kv.slice(0, i).trim()] = kv.slice(i + 1); }
+  };
+  const ck = () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
+  const fp = JSON.stringify({ os: '1', browser: 'Chrome131,0,0,0', fonts: 'undefined', screenInfo: '1920*1080*24', plugins: 'Portable Document Format::internal-pdf-viewer::application/pdf' });
+  let res = await fetch('https://passport.weibo.com/visitor/genvisitor', {
+    method: 'POST', signal: AbortSignal.timeout(15000),
+    headers: { 'User-Agent': UA_DESKTOP, 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://passport.weibo.com/visitor/visitor' },
+    body: new URLSearchParams({ cb: 'gen_callback', fp }).toString(),
+  });
+  save(res);
+  const tid = ((await res.text()).match(/"tid":"([^"]+)"/) || [])[1];
+  if (!tid) throw new Error('微博访客验证没通过，请稍后重试。');
+  res = await fetch(`https://passport.weibo.com/visitor/visitor?a=incarnate&t=${encodeURIComponent(tid)}&w=2&c=095&gc=&cb=cross_domain&from=weibo&_rand=${Math.random()}`, {
+    signal: AbortSignal.timeout(15000),
+    headers: { 'User-Agent': UA_DESKTOP, Referer: 'https://passport.weibo.com/visitor/visitor', Cookie: ck() },
+  });
+  save(res);
+  await res.text().catch(() => '');
+  if (!jar.SUB) throw new Error('微博访客验证没通过，请稍后重试。');
+  weiboVisitor = { cookie: ck(), at: Date.now() };
+  return weiboVisitor.cookie;
+}
+async function weiboFetchJson(url, opts = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cookie = await weiboVisitorCookie(attempt > 0);
+    const res = await fetch(url, {
+      method: opts.method || 'GET', body: opts.body, redirect: 'manual',
+      signal: AbortSignal.timeout(20000),
+      headers: {
+        'User-Agent': UA_DESKTOP, 'Accept-Language': 'zh-CN,zh;q=0.9',
+        Referer: opts.referer || 'https://weibo.com/', Cookie: cookie,
+        ...(opts.body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+      },
+    });
+    const loc = res.headers.get('location') || '';
+    if ((res.status >= 300 && res.status < 400) || /passport\.weibo|visitor/.test(loc)) {
+      try { await res.body?.cancel(); } catch (e) {}
+      continue; // visitor cookie expired: refresh once
+    }
+    const text = await res.text();
+    try { return JSON.parse(text); } catch (e) { throw new Error('微博返回了看不懂的数据，请稍后重试。'); }
+  }
+  throw new Error('微博把访客挡在门外了，请稍后重试。');
+}
+function weiboStripHtml(s) {
+  return decodeHtml(String(s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t]+/g, ' ').trim();
+}
+async function parseWeibo(origin, rawUrl) {
+  let url = String(rawUrl || '').trim();
+  // t.cn short links (app share) resolve to the post / video page.
+  if (/^https?:\/\/t\.cn\//i.test(url)) {
+    const cookie = await weiboVisitorCookie(false).catch(() => '');
+    try {
+      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'User-Agent': UA_DESKTOP, ...(cookie ? { Cookie: cookie } : {}) } });
+      const loc = res.headers.get('location');
+      try { await res.body?.cancel(); } catch (e) {}
+      if (loc) url = loc.startsWith('//') ? 'https:' + loc : loc;
+    } catch (e) { /* fall through to id extraction / honest error */ }
+  }
+  const tvOid = (url.match(/(?:tv\/show\/|fid=)(1034(?::|%3A)[0-9A-Za-z]+)/i) || [])[1]?.replace(/%3A/i, ':');
+  let postId = (url.match(/(?:status|detail)\/(\d{10,})/) || [])[1]
+    || (url.match(/weibo\.(?:com|cn)\/\d+\/([0-9A-Za-z]{6,})/) || [])[1]
+    || (url.match(/[?&](?:id|mid)=(\d{10,})/) || [])[1] || '';
+  let tvInfo = null;
+  if (tvOid) {
+    const data = 'data=' + JSON.stringify({ Component_Play_Playinfo: { oid: tvOid } });
+    const j = await weiboFetchJson(`https://weibo.com/tv/api/component?page=${encodeURIComponent('/tv/show/' + tvOid)}`, { method: 'POST', body: data, referer: `https://weibo.com/tv/show/${tvOid}` });
+    tvInfo = j?.data?.Component_Play_Playinfo || null;
+    if (tvInfo && tvInfo.mid) postId = String(tvInfo.mid);
+  }
+  if (!postId && !tvInfo) throw new Error('没有从链接里找到微博编号，请粘贴完整的微博链接（正文链接或分享短链都可以）。');
+  let post = null;
+  if (postId) {
+    const j = await weiboFetchJson(`https://weibo.com/ajax/statuses/show?id=${encodeURIComponent(postId)}`);
+    if (j && (j.id || j.idstr)) post = j;
+    else if (j && j.error_code) throw new Error('这条微博不存在、已删除或不是公开的，解析不了。');
+  }
+  const media = [];
+  const collect = async (p, depth) => {
+    if (!p || depth > 1) return;
+    // Images (and GIF / live-photo stills): largest = original, unwatermarked.
+    const picIds = Array.isArray(p.pic_ids) ? p.pic_ids : [];
+    for (const pid of picIds) {
+      const info = (p.pic_infos || {})[pid] || {};
+      const largest = info.largest?.url || info.original?.url || `https://wx1.sinaimg.cn/large/${pid}.jpg`;
+      const thumb = info.bmiddle?.url || info.thumbnail?.url || largest;
+      const ext = ((largest.match(/\.(jpe?g|png|gif|webp)(?:\?|$)/i) || [])[1] || 'jpg').toLowerCase().replace('jpeg', 'jpg');
+      if (info.type === 'livephoto' && (info.videoSrc || info.video_src)) {
+        media.push(videoItem(origin, info.videoSrc || info.video_src, { thumbnail: thumb, label: '实况视频', livePhoto: true, width: info.largest?.width || 0, height: info.largest?.height || 0 }));
+      } else {
+        media.push(imgItem(origin, largest, { thumbnail: thumb, width: info.largest?.width || 0, height: info.largest?.height || 0, ext }));
+      }
+    }
+    // Mixed image+video posts.
+    const mix = p.mix_media_info?.items;
+    if (Array.isArray(mix)) {
+      for (const item of mix) {
+        if (item.type === 'pic' && item.data?.largest?.url) {
+          media.push(imgItem(origin, item.data.largest.url, { thumbnail: item.data.bmiddle?.url || item.data.largest.url, width: item.data.largest.width || 0, height: item.data.largest.height || 0 }));
+        } else if (item.type === 'video' && item.data) {
+          await collect({ page_info: item.data }, depth + 1);
+        }
+      }
+    }
+    // Video: ask the TV component for every quality, keep only the highest.
+    const pageInfo = p.page_info || {};
+    const oid = pageInfo.object_id || (pageInfo.media_info?.media_id ? `1034:${pageInfo.media_info.media_id}` : '');
+    if ((pageInfo.object_type === 'video' || pageInfo.type === '11' || pageInfo.media_info) && oid) {
+      let info = tvInfo;
+      if (!info || String(info.id) !== String(oid)) {
+        try {
+          const data = 'data=' + JSON.stringify({ Component_Play_Playinfo: { oid } });
+          const j = await weiboFetchJson(`https://weibo.com/tv/api/component?page=${encodeURIComponent('/tv/show/' + oid)}`, { method: 'POST', body: data, referer: `https://weibo.com/tv/show/${oid}` });
+          info = j?.data?.Component_Play_Playinfo || null;
+        } catch (e) { info = null; }
+      }
+      const urls = info?.urls || {};
+      const entries = Object.entries(urls).filter(([, u]) => typeof u === 'string' && u.includes('.mp4'));
+      if (entries.length) {
+        const rank = (label, u) => {
+          const t = (u.match(/template=(\d+)x(\d+)/) || []);
+          return (parseInt(t[1] || '0', 10) * parseInt(t[2] || '0', 10)) || (/2K|1440/.test(label) ? 4 : /1080/.test(label) ? 3 : /720/.test(label) ? 2 : 1);
+        };
+        entries.sort((a, b) => rank(b[0], b[1]) - rank(a[0], a[1]));
+        const [label, best] = entries[0];
+        const t = best.match(/template=(\d+)x(\d+)/) || [];
+        const marked = Number(info?.reward?.user?.video_mark || 0) !== 0;
+        media.push(videoItem(origin, best.startsWith('//') ? 'https:' + best : best, {
+          thumbnail: info.cover_image ? (info.cover_image.startsWith('//') ? 'https:' + info.cover_image : info.cover_image) : '',
+          label: marked ? `${label} · 右上角带微博视频号角标（原片自带，无干净版）` : label,
+          width: parseInt(t[1] || '0', 10), height: parseInt(t[2] || '0', 10),
+          duration: info.duration_time || 0,
+        }));
+      } else if (pageInfo.media_info?.stream_url_hd || pageInfo.media_info?.stream_url) {
+        // Fallback stream is the watermarked transcode; label it as such.
+        media.push(videoItem(origin, pageInfo.media_info.stream_url_hd || pageInfo.media_info.stream_url, {
+          thumbnail: pageInfo.page_pic?.url || '', label: '视频 · 带微博角标（没拿到干净原片）', duration: pageInfo.media_info.duration || 0,
+        }));
+      }
+    }
+    if (!media.length && p.retweeted_status) await collect(p.retweeted_status, depth + 1);
+  };
+  if (post) await collect(post, 0);
+  else if (tvInfo) await collect({ page_info: { object_type: 'video', object_id: tvOid, media_info: { media_id: tvInfo.media_id } } }, 0);
+  if (!media.length) throw new Error('这条微博里没有找到图片或视频（纯文字微博、已删除或非公开微博都解析不了）。');
+  const user = post?.user || {};
+  return {
+    authorName: user.screen_name || tvInfo?.author || '微博',
+    authorHandle: user.idstr || String(user.id || tvInfo?.author_id || 'weibo'),
+    authorAvatar: user.profile_image_url || (tvInfo?.avatar ? (tvInfo.avatar.startsWith('//') ? 'https:' + tvInfo.avatar : tvInfo.avatar) : ''),
+    text: weiboStripHtml(post?.text_raw || post?.text || tvInfo?.text || tvInfo?.title || ''),
+    postId: String(post?.idstr || post?.id || postId || tvOid || ''),
+    media,
+  };
+}
+
 /* ---------------- media proxy (domestic platform CDNs only) ---------------- */
 const MEDIA_SUFFIXES = [
   '.xhscdn.com', '.xiaohongshu.com', '.rednotecdn.com',
   '.douyinvod.com', '.douyinpic.com', '.douyinstatic.com', '.byteimg.com', '.bytecdn.cn', '.snssdk.com', '.amemv.com', '.ixigua.com',
   '.bilivideo.com', '.bilivideo.cn', '.hdslb.com', '.akamaized.net',
+  '.sinaimg.cn', '.weibocdn.com',
 ];
 function refererFor(host) {
   if (host.endsWith('.bilivideo.com') || host.endsWith('.bilivideo.cn') || host.endsWith('.hdslb.com') || host.endsWith('.akamaized.net'))
     return 'https://www.bilibili.com/';
   if (/douyin|byteimg|snssdk|amemv|ixigua/.test(host)) return 'https://www.douyin.com/';
+  if (/sinaimg|weibocdn/.test(host)) return 'https://weibo.com/';
   return 'https://www.xiaohongshu.com/';
 }
 
@@ -1196,6 +1373,7 @@ function detectPlatform(url, given) {
   if (/bilibili\.com|b23\.tv|bili2233\.cn/i.test(url)) return 'bilibili';
   if (/xiaohongshu\.com|xhslink\.(com|cn)/i.test(url)) return 'xiaohongshu';
   if (/douyin\.com|iesdouyin\.com/i.test(url)) return 'douyin';
+  if (/weibo\.(com|cn)|(^|\/\/)t\.cn\//i.test(url)) return 'weibo';
   if (/instagram\.com/i.test(url)) return 'instagram';
   if (/threads\.(net|com)/i.test(url)) return 'threads';
   if (/(twitter|x)\.com/i.test(url)) return 'twitter';
@@ -1243,8 +1421,8 @@ const server = http.createServer(async (req, res) => {
       const rawUrl = String(body.url || '').trim();
       if (!rawUrl) return fail(req, res, '没有收到链接。', 400);
       const platform = detectPlatform(rawUrl, body.platform);
-      if (!['xiaohongshu', 'douyin', 'bilibili'].includes(platform)) {
-        return fail(req, res, '国内小助手只处理小红书、抖音、B站链接，海外平台走海外小助手。', 400);
+      if (!['xiaohongshu', 'douyin', 'bilibili', 'weibo'].includes(platform)) {
+        return fail(req, res, '国内小助手只处理小红书、抖音、B站、微博链接，海外平台走海外小助手。', 400);
       }
       const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
       const host = req.headers['x-forwarded-host'] || req.headers.host || '';
@@ -1253,6 +1431,7 @@ const server = http.createServer(async (req, res) => {
         let result;
         if (platform === 'douyin') result = await parseDouyin(selfOrigin, rawUrl);
         else if (platform === 'bilibili') result = await parseBilibili(selfOrigin, rawUrl);
+        else if (platform === 'weibo') result = await parseWeibo(selfOrigin, rawUrl);
         else result = await parseXiaohongshu(selfOrigin, rawUrl);
         return sendJson(req, res, result);
       } catch (e) {
