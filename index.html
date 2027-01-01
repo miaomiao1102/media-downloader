@@ -756,6 +756,152 @@
       gap: 18px;
     }
 
+    /* Pager browsing: one card at a time, swipe / arrows / slider */
+    .media-grid.pager-mode {
+      gap: 0;
+    }
+
+    .media-grid.pager-mode .media-item {
+      display: none;
+    }
+
+    .media-grid.pager-mode .media-item.pager-active {
+      display: block;
+      animation: pagerIn 0.22s ease;
+    }
+
+    @keyframes pagerIn {
+      from { opacity: 0.35; transform: translateX(var(--pager-shift, 14px)); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+
+    .media-grid.pager-mode .media-preview-wrap,
+    .media-grid.pager-mode .media-preview-wrap img,
+    .media-grid.pager-mode .media-preview-wrap video {
+      max-height: min(440px, 46vh);
+    }
+
+    .pager-bar {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-raised-sm);
+    }
+
+    .pager-bar.show {
+      display: flex;
+    }
+
+    .pager-btn {
+      flex: 0 0 auto;
+      width: 38px;
+      height: 38px;
+      border: none;
+      border-radius: 50%;
+      background: var(--surface);
+      box-shadow: var(--shadow-raised-xs);
+      color: var(--accent);
+      font-family: inherit;
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pager-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    .pager-slider {
+      flex: 1;
+      min-width: 0;
+      -webkit-appearance: none;
+      appearance: none;
+      height: 10px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      box-shadow: var(--shadow-inset-sm);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .pager-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 50%;
+      background: var(--iris-grad);
+      box-shadow: var(--shadow-btn);
+      cursor: pointer;
+    }
+
+    .pager-slider::-moz-range-thumb {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 50%;
+      background: var(--iris-grad);
+      box-shadow: var(--shadow-btn);
+      cursor: pointer;
+    }
+
+    .pager-count {
+      flex: 0 0 auto;
+      min-width: 54px;
+      text-align: center;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    /* Settings segmented choice (browse mode) */
+    .setting-row-browse {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 12px;
+      cursor: default;
+    }
+
+    .browse-seg {
+      display: flex;
+      gap: 6px;
+      padding: 5px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      box-shadow: var(--shadow-inset-sm);
+      flex-shrink: 0;
+    }
+
+    .browse-seg button {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text-sub);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 9px 13px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .browse-seg button.active {
+      background: var(--iris-grad);
+      color: #ffffff;
+      box-shadow: var(--shadow-btn);
+    }
+
     .media-item {
       background: var(--surface);
       border-radius: var(--radius-lg);
@@ -1669,6 +1815,13 @@
         </div>
 
         <div class="media-grid" id="mediaGrid"></div>
+
+        <div class="pager-bar" id="pagerBar">
+          <button type="button" class="pager-btn" id="pagerPrev" aria-label="上一张">‹</button>
+          <input type="range" class="pager-slider" id="pagerSlider" min="0" max="0" step="1" value="0" aria-label="快速翻图" />
+          <span class="pager-count" id="pagerCount">1 / 1</span>
+          <button type="button" class="pager-btn" id="pagerNext" aria-label="下一张">›</button>
+        </div>
       </section>
     </main>
 
@@ -1741,6 +1894,16 @@
             <span class="neu-switch-knob"></span>
           </span>
         </label>
+        <div class="setting-row setting-row-browse">
+          <span class="setting-text">
+            <span class="setting-name">翻图方式</span>
+            <span class="setting-desc">左右翻页一次看一张，左右滑或拖下面的拉条快速找图；上下滚动是原来的样子。</span>
+          </span>
+          <span class="browse-seg" id="browseSeg">
+            <button type="button" data-browse-mode="scroll">上下滚动</button>
+            <button type="button" data-browse-mode="pager">左右翻页</button>
+          </span>
+        </div>
       </div>
       <p class="settings-note">高清优先默认打开，和以前的保存方式一致；图片本身一直保存原图，不受这个开关影响。</p>
     </section>
@@ -1824,9 +1987,10 @@
         manualQualities: {}, // itemIndex -> true once user taps a quality pill
         // Settings (persisted to localStorage). hdFirst defaults ON to
         // match the previous always-highest-quality behaviour.
-        settings: { autoSave: false, hdFirst: true, saveCover: false },
+        settings: { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll' },
         blobCache: {}, // itemIndex -> { blobUrl, blob, filename }
         isBatchDownloading: false,
+        pagerIndex: 0, // current card position in pager browsing
         history: [],
         proxyUrl: 'https://media-downloader.miaomiao-media.workers.dev/api/parse',
         cnProxyUrl: 'https://media-doader-cn-kgmtbgezgo.cn-shenzhen.fcapp.run/api/parse',
@@ -1851,6 +2015,12 @@
         setAutoSave: document.getElementById('setAutoSave'),
         setHdFirst: document.getElementById('setHdFirst'),
         setSaveCover: document.getElementById('setSaveCover'),
+        browseSeg: document.getElementById('browseSeg'),
+        pagerBar: document.getElementById('pagerBar'),
+        pagerPrev: document.getElementById('pagerPrev'),
+        pagerNext: document.getElementById('pagerNext'),
+        pagerSlider: document.getElementById('pagerSlider'),
+        pagerCount: document.getElementById('pagerCount'),
         historyCount: document.getElementById('historyCount'),
         parseView: document.getElementById('parseView'),
         historyView: document.getElementById('historyView'),
@@ -1914,14 +2084,15 @@
 
       // ---- Settings (localStorage) ----
       function loadSettings() {
-        const defaults = { autoSave: false, hdFirst: true, saveCover: false };
+        const defaults = { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll' };
         try {
           const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
           if (parsed && typeof parsed === 'object') {
             return {
               autoSave: !!parsed.autoSave,
               hdFirst: parsed.hdFirst !== false,
-              saveCover: !!parsed.saveCover
+              saveCover: !!parsed.saveCover,
+              browseMode: parsed.browseMode === 'pager' ? 'pager' : 'scroll'
             };
           }
         } catch (e) {}
@@ -1938,6 +2109,62 @@
         if (el.setAutoSave) el.setAutoSave.checked = !!state.settings.autoSave;
         if (el.setHdFirst) el.setHdFirst.checked = !!state.settings.hdFirst;
         if (el.setSaveCover) el.setSaveCover.checked = !!state.settings.saveCover;
+        if (el.browseSeg) {
+          el.browseSeg.querySelectorAll('[data-browse-mode]').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.browseMode === state.settings.browseMode);
+          });
+        }
+      }
+
+      // ---- Pager browsing (one card at a time + bottom slider) ----
+      function pagerCards() {
+        return Array.from(el.mediaGrid.querySelectorAll('.media-item'));
+      }
+
+      function applyBrowseMode(direction) {
+        const pager = state.settings.browseMode === 'pager';
+        const cards = pagerCards();
+        el.mediaGrid.classList.toggle('pager-mode', pager);
+        if (!pager || cards.length <= 1) {
+          cards.forEach(card => card.classList.remove('pager-active'));
+          if (el.pagerBar) el.pagerBar.classList.remove('show');
+          return;
+        }
+        state.pagerIndex = Math.max(0, Math.min(state.pagerIndex, cards.length - 1));
+        el.mediaGrid.style.setProperty('--pager-shift', (direction && direction < 0 ? -14 : 14) + 'px');
+        cards.forEach((card, i) => {
+          card.classList.toggle('pager-active', i === state.pagerIndex);
+          // Preload neighbours so swiping / scrubbing feels instant.
+          if (Math.abs(i - state.pagerIndex) <= 1) {
+            card.querySelectorAll('img[loading="lazy"]').forEach(img => { img.loading = 'eager'; });
+          }
+        });
+        if (el.pagerBar) el.pagerBar.classList.add('show');
+        if (el.pagerSlider) {
+          el.pagerSlider.max = String(cards.length - 1);
+          el.pagerSlider.value = String(state.pagerIndex);
+        }
+        if (el.pagerCount) el.pagerCount.textContent = `${state.pagerIndex + 1} / ${cards.length}`;
+        if (el.pagerPrev) el.pagerPrev.disabled = state.pagerIndex <= 0;
+        if (el.pagerNext) el.pagerNext.disabled = state.pagerIndex >= cards.length - 1;
+      }
+
+      function goPager(index) {
+        const cards = pagerCards();
+        if (!cards.length) return;
+        const next = Math.max(0, Math.min(index, cards.length - 1));
+        const direction = next >= state.pagerIndex ? 1 : -1;
+        state.pagerIndex = next;
+        applyBrowseMode(direction);
+      }
+
+      // Show the card that owns media index idx (a live cover image
+      // lives on its live card) while batch downloading in pager mode.
+      function followPagerToMedia(idx) {
+        if (state.settings.browseMode !== 'pager') return;
+        const cards = pagerCards();
+        const pos = cards.findIndex(card => Number(card.dataset.index) === idx);
+        if (pos >= 0 && pos !== state.pagerIndex) goPager(pos);
       }
 
       // Rank a video variant by resolution, then bitrate, then pixels.
@@ -3546,6 +3773,7 @@
         normalizeMediaTypes(post);
         clearBlobCache();
         state.currentPost = post;
+        state.pagerIndex = 0;
         state.selectedQualities = {};
         state.manualQualities = {};
         post.media.forEach((m, i) => {
@@ -3601,10 +3829,15 @@
         const imgCount = post.media.filter(m => m.type === 'image').length;
         const audCount = post.media.filter(m => m.type === 'audio').length;
         const liveCount = post.media.filter(m => m.livePhoto).length;
+        // A live photo's paired cover image sits right before it; count
+        // it separately so ordinary images are never hidden in the total.
+        const liveCoverCount = post.media.filter((m, i) => m.type === 'image' && post.media[i + 1]?.livePhoto).length;
+        const ordinaryImgCount = imgCount - liveCoverCount;
         const vidCount = post.media.length - imgCount - audCount - liveCount;
         const countParts = [];
-        if (imgCount > 0) countParts.push(`${imgCount} 张原图`);
+        if (ordinaryImgCount > 0) countParts.push(`${ordinaryImgCount} 张原图`);
         if (liveCount > 0) countParts.push(`${liveCount} 个实况视频`);
+        if (liveCoverCount > 0) countParts.push(`${liveCoverCount} 张实况封面图`);
         if (vidCount > 0) countParts.push(`${vidCount} 个视频`);
         if (audCount > 0) {
           const audByExt = {};
@@ -3614,13 +3847,13 @@
           });
           Object.entries(audByExt).forEach(([ext, n]) => countParts.push(`${n} 个${ext}音频`));
         }
-        el.resMediaCount.textContent = liveCount > 0 ? (state.settings.saveCover ? `${liveCount} 张实况图（一键连封面原图一起存）` : `${liveCount} 张实况图（封面可手动存，一键只下实况视频）`) : `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
+        el.resMediaCount.textContent = `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
         el.batchStatus.textContent = fromHistory
           ? '来自本地历史记录，若链接过期可点「重新解析」'
           : '点击下方按钮直接保存原文件到手机';
 
         el.btnDownloadAll.disabled = post.media.length === 0;
-        el.btnDownloadAll.lastChild.textContent = liveCount > 0 ? '一键下载实况' : '全部下载';
+        el.btnDownloadAll.lastChild.textContent = '全部下载';
         el.btnDownloadAll.style.display = post.media.length > 1 ? 'inline-flex' : 'none';
 
         // Render Media Cards
@@ -3798,6 +4031,8 @@
           card.appendChild(footer);
           el.mediaGrid.appendChild(card);
         });
+
+        applyBrowseMode(1);
       }
 
       // Save a video/audio item's cover image (item.thumbnail) alongside
@@ -3832,6 +4067,9 @@
       async function maybeSaveCover(post, item, idx, uiIdx) {
         if (!state.settings.saveCover || !item || item.type === 'image') return;
         if (item.livePhoto && post.media[idx - 1] && post.media[idx - 1].type === 'image') {
+          // Batch download already includes the paired cover as its own
+          // target; saving it here too would download it twice.
+          if (state.isBatchDownloading && state._batchTargetSet && state._batchTargetSet.has(idx - 1)) return;
           await triggerSingleDownload(idx - 1, uiIdx);
         } else {
           await downloadCoverImage(post, item, idx);
@@ -3972,8 +4210,10 @@
         state.isBatchDownloading = true;
         state._batchCoverUrls = new Set();
         el.btnDownloadAll.disabled = true;
-        const liveIdx = post.media.map((m, i) => m.livePhoto ? i : -1).filter(i => i >= 0);
-        const targets = liveIdx.length ? liveIdx : post.media.map((_, i) => i);
+        // One-click downloads everything: ordinary images, live videos
+        // and their paired cover images alike.
+        const targets = post.media.map((_, i) => i);
+        state._batchTargetSet = new Set(targets);
         const total = targets.length;
         let successCount = 0;
         let failCount = 0;
@@ -3981,7 +4221,12 @@
         for (let i = 0; i < total; i++) {
           el.btnDownloadAll.textContent = `下载中 ${i + 1}/${total}`;
           el.batchStatus.textContent = `正在保存第 ${i + 1} / ${total} 个文件…`;
-          const ok = await triggerSingleDownload(targets[i]);
+          const idx = targets[i];
+          // A live cover image has no card of its own; its progress
+          // shows on the live card right after it.
+          const uiIdx = (post.media[idx].type === 'image' && post.media[idx + 1]?.livePhoto) ? idx + 1 : idx;
+          followPagerToMedia(uiIdx);
+          const ok = await triggerSingleDownload(idx, uiIdx);
           if (ok) successCount++;
           else failCount++;
 
@@ -3992,8 +4237,9 @@
 
         state.isBatchDownloading = false;
         state._batchCoverUrls = null;
+        state._batchTargetSet = null;
         el.btnDownloadAll.disabled = false;
-        el.btnDownloadAll.lastChild.textContent = liveIdx.length ? '一键下载实况' : '全部下载';
+        el.btnDownloadAll.lastChild.textContent = '全部下载';
 
         if (failCount === 0) {
           el.batchStatus.textContent = `全部 ${successCount} 个文件已触发保存`;
@@ -4095,8 +4341,8 @@
           renderResult(post, false);
           showToast(`解析成功，共找到 ${post.media.length} 个文件`);
           if (state.settings.autoSave) {
-            // Same path as tapping 全部下载 (live photos: videos only,
-            // plus covers when that setting is also on).
+            // Same path as tapping 全部下载: every file, including
+            // ordinary images, live videos and live cover images.
             setTimeout(() => { handleDownloadAll(); }, 400);
           }
         } catch (errObj) {
@@ -4280,6 +4526,51 @@
       bindSetting(el.setAutoSave, 'autoSave');
       bindSetting(el.setHdFirst, 'hdFirst', refreshQualitySelection);
       bindSetting(el.setSaveCover, 'saveCover');
+
+      if (el.browseSeg) {
+        el.browseSeg.querySelectorAll('[data-browse-mode]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.settings.browseMode = btn.dataset.browseMode === 'pager' ? 'pager' : 'scroll';
+            saveSettings();
+            applySettingsToUI();
+            applyBrowseMode(1);
+            showToast('设置已保存');
+          });
+        });
+      }
+      if (el.pagerPrev) el.pagerPrev.addEventListener('click', () => goPager(state.pagerIndex - 1));
+      if (el.pagerNext) el.pagerNext.addEventListener('click', () => goPager(state.pagerIndex + 1));
+      if (el.pagerSlider) {
+        el.pagerSlider.addEventListener('input', () => goPager(Number(el.pagerSlider.value)));
+      }
+
+      // Swipe left/right to page through cards. Ignore gestures that
+      // start on video/audio controls or buttons, and swallow the
+      // click that follows a real swipe so the lightbox stays shut.
+      let swipeStart = null;
+      let suppressNextClick = false;
+      el.mediaGrid.addEventListener('touchstart', (e) => {
+        if (state.settings.browseMode !== 'pager' || e.touches.length !== 1) { swipeStart = null; return; }
+        if (e.target.closest('video, audio, button, a, input')) { swipeStart = null; return; }
+        swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }, { passive: true });
+      el.mediaGrid.addEventListener('touchend', (e) => {
+        if (!swipeStart || !e.changedTouches.length) { swipeStart = null; return; }
+        const dx = e.changedTouches[0].clientX - swipeStart.x;
+        const dy = e.changedTouches[0].clientY - swipeStart.y;
+        swipeStart = null;
+        if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          suppressNextClick = true;
+          goPager(state.pagerIndex + (dx < 0 ? 1 : -1));
+        }
+      }, { passive: true });
+      el.mediaGrid.addEventListener('click', (e) => {
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
 
       el.linkInput.addEventListener('input', updateInputDetection);
       el.linkInput.addEventListener('keydown', (e) => {
