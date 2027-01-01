@@ -4909,7 +4909,7 @@
       // start on video/audio controls or buttons, and swallow the
       // click that follows a real swipe so the lightbox stays shut.
       let swipeStart = null;
-      let suppressNextClick = false;
+      let suppressClickUntil = 0;
       el.mediaGrid.addEventListener('touchstart', (e) => {
         if (state.settings.browseMode !== 'pager' || e.touches.length !== 1) { swipeStart = null; return; }
         if (e.target.closest('video, audio, button, a, input')) { swipeStart = null; return; }
@@ -4921,13 +4921,16 @@
         const dy = e.changedTouches[0].clientY - swipeStart.y;
         swipeStart = null;
         if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-          suppressNextClick = true;
+          // Only swallow the click the browser may fire right after
+          // this swipe. A sticky flag would eat the user's next real
+          // tap (e.g. the download button) whenever no click follows.
+          suppressClickUntil = Date.now() + 400;
           goPager(state.pagerIndex + (dx < 0 ? 1 : -1));
         }
       }, { passive: true });
       el.mediaGrid.addEventListener('click', (e) => {
-        if (suppressNextClick) {
-          suppressNextClick = false;
+        if (Date.now() < suppressClickUntil && !e.target.closest('button, a, input, video, audio')) {
+          suppressClickUntil = 0;
           e.preventDefault();
           e.stopPropagation();
         }
