@@ -2160,7 +2160,9 @@
         const cards = pagerCards();
         el.mediaGrid.classList.toggle('pager-mode', pager);
         if (!pager || cards.length <= 1) {
-          cards.forEach(card => card.classList.remove('pager-active'));
+          // Pager CSS hides every card except .pager-active, so a
+          // single card must still be marked active or it vanishes.
+          cards.forEach(card => card.classList.toggle('pager-active', pager && cards.length === 1));
           if (el.pagerBar) el.pagerBar.classList.remove('show');
           if (pager && cards.length === 1) schedulePrefetchAround(0);
           return;
