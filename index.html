@@ -1904,7 +1904,7 @@
             <button type="button" data-browse-mode="pager">左右翻页</button>
           </span>
         </div>
-        <div class="setting-row setting-row-browse">
+        <div class="setting-row setting-row-browse" id="downloadModeRow">
           <span class="setting-text">
             <span class="setting-name">下载方式</span>
             <span class="setting-desc">直连下载点一下就下，带真进度条；页面下载先把文件抓进网页再保存，翻到的图会提前备好。</span>
@@ -2095,6 +2095,19 @@
         }, 2600);
       }
 
+      // ---- Platform-locked download mode ----
+      // iOS only gets page download (share sheet can save to Photos;
+      // direct downloads land in the Files app). Android only gets
+      // direct download. Desktop keeps the manual choice.
+      const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+        || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+      const IS_ANDROID = /Android/i.test(navigator.userAgent);
+      function effectiveDownloadMode() {
+        if (IS_IOS) return 'page';
+        if (IS_ANDROID) return 'direct';
+        return state.settings.downloadMode;
+      }
+
       // ---- Settings (localStorage) ----
       function loadSettings() {
         const defaults = { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll', downloadMode: 'direct' };
@@ -2133,6 +2146,8 @@
             btn.classList.toggle('active', btn.dataset.downloadMode === state.settings.downloadMode);
           });
         }
+        const dlRow = document.getElementById('downloadModeRow');
+        if (dlRow && (IS_IOS || IS_ANDROID)) dlRow.style.display = 'none';
       }
 
       // ---- Pager browsing (one card at a time + bottom slider) ----
@@ -4080,7 +4095,7 @@
         const filename = buildDownloadFilename(post, coverItem, idx, null)
           .replace(/(\.[^.]+)$/, '_cover$1');
         try {
-          if (state.settings.downloadMode === 'direct') {
+          if (effectiveDownloadMode() === 'direct') {
             const directOk = await startDirectDownload(coverUrl, filename, 'image', null);
             if (directOk !== null) {
               if (directOk) showToast('封面图已一起保存');
@@ -4328,7 +4343,7 @@
       // fetching it ahead of the tap means the tap itself saves
       // immediately instead of being swallowed after the fetch.
       function queuePrefetchImage(idx) {
-        if (state.settings.downloadMode !== 'page') return;
+        if (effectiveDownloadMode() !== 'page') return;
         const post = state.currentPost;
         const item = post && post.media[idx];
         if (!item || item.type !== 'image') return;
@@ -4397,7 +4412,7 @@
           state._prefetchObserver.disconnect();
           state._prefetchObserver = null;
         }
-        if (state.settings.downloadMode !== 'page' || state.settings.browseMode === 'pager') return;
+        if (effectiveDownloadMode() !== 'page' || state.settings.browseMode === 'pager') return;
         if (!('IntersectionObserver' in window)) return;
         state._prefetchObserver = new IntersectionObserver(entries => {
           entries.forEach(entry => {
@@ -4435,7 +4450,7 @@
 
         if (!dlBtn || !progWrap || !progBar || !statusText) return false;
 
-        if (state.settings.downloadMode === 'direct') {
+        if (effectiveDownloadMode() === 'direct') {
           const directOk = await startDirectDownload(
             targetUrl, filename,
             isImage ? 'image' : isAudio ? 'audio' : 'video',
