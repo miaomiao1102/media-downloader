@@ -1904,6 +1904,16 @@
             <button type="button" data-browse-mode="pager">左右翻页</button>
           </span>
         </div>
+        <div class="setting-row setting-row-browse">
+          <span class="setting-text">
+            <span class="setting-name">下载方式</span>
+            <span class="setting-desc">直连下载点一下就下，带真进度条；页面下载先把文件抓进网页再保存，翻到的图会提前备好。</span>
+          </span>
+          <span class="browse-seg" id="downloadSeg">
+            <button type="button" data-download-mode="direct">直连下载</button>
+            <button type="button" data-download-mode="page">页面下载</button>
+          </span>
+        </div>
       </div>
       <p class="settings-note">高清优先默认打开，和以前的保存方式一致；图片本身一直保存原图，不受这个开关影响。</p>
     </section>
@@ -1987,7 +1997,7 @@
         manualQualities: {}, // itemIndex -> true once user taps a quality pill
         // Settings (persisted to localStorage). hdFirst defaults ON to
         // match the previous always-highest-quality behaviour.
-        settings: { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll' },
+        settings: { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll', downloadMode: 'direct' },
         blobCache: {}, // itemIndex -> { blobUrl, blob, filename }
         isBatchDownloading: false,
         pagerIndex: 0, // current card position in pager browsing
@@ -2004,6 +2014,8 @@
           }
         });
         state.blobCache = {};
+        state._prefetchQueue = [];
+        state._prefetchOrder = [];
       }
 
       // DOM Elements
@@ -2016,6 +2028,7 @@
         setHdFirst: document.getElementById('setHdFirst'),
         setSaveCover: document.getElementById('setSaveCover'),
         browseSeg: document.getElementById('browseSeg'),
+        downloadSeg: document.getElementById('downloadSeg'),
         pagerBar: document.getElementById('pagerBar'),
         pagerPrev: document.getElementById('pagerPrev'),
         pagerNext: document.getElementById('pagerNext'),
@@ -2084,7 +2097,7 @@
 
       // ---- Settings (localStorage) ----
       function loadSettings() {
-        const defaults = { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll' };
+        const defaults = { autoSave: false, hdFirst: true, saveCover: false, browseMode: 'scroll', downloadMode: 'direct' };
         try {
           const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
           if (parsed && typeof parsed === 'object') {
@@ -2092,7 +2105,8 @@
               autoSave: !!parsed.autoSave,
               hdFirst: parsed.hdFirst !== false,
               saveCover: !!parsed.saveCover,
-              browseMode: parsed.browseMode === 'pager' ? 'pager' : 'scroll'
+              browseMode: parsed.browseMode === 'pager' ? 'pager' : 'scroll',
+              downloadMode: parsed.downloadMode === 'page' ? 'page' : 'direct'
             };
           }
         } catch (e) {}
@@ -2114,6 +2128,11 @@
             btn.classList.toggle('active', btn.dataset.browseMode === state.settings.browseMode);
           });
         }
+        if (el.downloadSeg) {
+          el.downloadSeg.querySelectorAll('[data-download-mode]').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.downloadMode === state.settings.downloadMode);
+          });
+        }
       }
 
       // ---- Pager browsing (one card at a time + bottom slider) ----
@@ -2128,6 +2147,7 @@
         if (!pager || cards.length <= 1) {
           cards.forEach(card => card.classList.remove('pager-active'));
           if (el.pagerBar) el.pagerBar.classList.remove('show');
+          if (pager && cards.length === 1) schedulePrefetchAround(0);
           return;
         }
         state.pagerIndex = Math.max(0, Math.min(state.pagerIndex, cards.length - 1));
@@ -2147,6 +2167,7 @@
         if (el.pagerCount) el.pagerCount.textContent = `${state.pagerIndex + 1} / ${cards.length}`;
         if (el.pagerPrev) el.pagerPrev.disabled = state.pagerIndex <= 0;
         if (el.pagerNext) el.pagerNext.disabled = state.pagerIndex >= cards.length - 1;
+        schedulePrefetchAround(state.pagerIndex);
       }
 
       function goPager(index) {
@@ -3648,7 +3669,7 @@
           return u.pathname === '/api/media' && u.origin === new URL(state.cnProxyUrl).origin;
         } catch (e) { return false; }
       }
-      async function downloadCnChunked(url, filename, onProgress, expectedType) {
+      async function downloadCnChunked(url, filename, onProgress, expectedType, triggerDownload = true) {
         let probe;
         try {
           probe = await fetch(url, { mode: 'cors', headers: { Range: 'bytes=0-0' } });
@@ -3678,17 +3699,19 @@
         const blob = new Blob(chunks, { type: contentType || 'application/octet-stream' });
         if (!blob.size) throw new Error('获取到的文件内容为空');
         const blobUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = blobUrl; a.download = filename; a.rel = 'noopener'; a.style.display = 'none';
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        if (triggerDownload) {
+          const a = document.createElement('a');
+          a.href = blobUrl; a.download = filename; a.rel = 'noopener'; a.style.display = 'none';
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        }
         return { size: blob.size, blob, blobUrl };
       }
 
       // Blob Download with real streaming progress
-      async function downloadMediaBlob(url, filename, onProgress, expectedType) {
+      async function downloadMediaBlob(url, filename, onProgress, expectedType, triggerDownload = true) {
         url = mediaProxyUrl(url, filename);
         if (isCnMediaUrl(url)) {
-          const chunked = await downloadCnChunked(url, filename, onProgress, expectedType);
+          const chunked = await downloadCnChunked(url, filename, onProgress, expectedType, triggerDownload);
           if (chunked) return chunked;
         }
         let response;
@@ -3756,14 +3779,16 @@
         }
 
         const blobUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = blobUrl;
-        a.download = filename;
-        a.rel = 'noopener';
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        if (triggerDownload) {
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = filename;
+          a.rel = 'noopener';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }
 
         return { size: blob.size, blob, blobUrl };
       }
@@ -4033,6 +4058,7 @@
         });
 
         applyBrowseMode(1);
+        setupPrefetchObserver();
       }
 
       // Save a video/audio item's cover image (item.thumbnail) alongside
@@ -4054,6 +4080,13 @@
         const filename = buildDownloadFilename(post, coverItem, idx, null)
           .replace(/(\.[^.]+)$/, '_cover$1');
         try {
+          if (state.settings.downloadMode === 'direct') {
+            const directOk = await startDirectDownload(coverUrl, filename, 'image', null);
+            if (directOk !== null) {
+              if (directOk) showToast('封面图已一起保存');
+              return directOk;
+            }
+          }
           const result = await downloadMediaBlob(coverUrl, filename, null, 'image');
           recordDomesticDownload(post.platform, result.size);
           showToast('封面图已一起保存');
@@ -4074,6 +4107,257 @@
         } else {
           await downloadCoverImage(post, item, idx);
         }
+      }
+
+
+      // ---- Direct download (browser saves, service worker reports) ----
+      // The button navigates a hidden iframe to a same-origin /__dl
+      // address; the service worker streams the helper file through
+      // itself, counting bytes, so the page shows real progress and
+      // knows when the file has fully reached the browser. Without a
+      // controlling service worker (e.g. some iOS Safari), fall back
+      // to a plain helper download link: still first-tap, no progress.
+      function directDownloadInfo(targetUrl, filename) {
+        try {
+          const proxied = mediaProxyUrl(targetUrl, filename);
+          const u = new URL(proxied);
+          if (u.pathname !== '/api/media') return null;
+          u.searchParams.set('name', filename);
+          return { url: u.toString(), chunk: isCnMediaUrl(u.toString()) };
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function ensureDlFrame() {
+        let frame = document.getElementById('dlFrame');
+        if (!frame) {
+          frame = document.createElement('iframe');
+          frame.id = 'dlFrame';
+          frame.name = 'dlFrame';
+          frame.style.display = 'none';
+          frame.setAttribute('aria-hidden', 'true');
+          document.body.appendChild(frame);
+        }
+        return frame;
+      }
+
+      function finishDirectDownload(token, ok, message, loaded) {
+        const pending = state._dlPending && state._dlPending[token];
+        if (!pending) return;
+        delete state._dlPending[token];
+        clearTimeout(pending.timer);
+        const { ui, resolve } = pending;
+        if (ui && ui.dlBtn) {
+          if (ok) {
+            if (ui.progBar) { ui.progBar.classList.remove('indeterminate'); ui.progBar.style.width = '100%'; }
+            if (ui.statusText) {
+              ui.statusText.className = 'dl-status-text ok';
+              ui.statusText.textContent = loaded ? `已保存（${formatBytes(loaded)}）` : '已保存';
+            }
+            ui.dlBtn.textContent = '已保存';
+            setTimeout(() => {
+              ui.dlBtn.textContent = ui.originalLabel;
+              ui.dlBtn.disabled = false;
+            }, 2500);
+          } else {
+            if (ui.progBar) { ui.progBar.classList.remove('indeterminate'); ui.progBar.style.width = '0%'; }
+            if (ui.statusText) {
+              ui.statusText.className = 'dl-status-text err';
+              ui.statusText.textContent = `下载失败：${message || '请稍后重试'}`;
+            }
+            ui.dlBtn.textContent = '重试下载';
+            ui.dlBtn.disabled = false;
+          }
+        }
+        if (ok && loaded && ui && ui.platform) recordDomesticDownload(ui.platform, loaded);
+        resolve(ok);
+      }
+
+      // Returns true/false when direct download handled it, or null
+      // when this file has no helper address and the caller should
+      // use the page-download path instead.
+      function startDirectDownload(targetUrl, filename, expected, ui) {
+        const info = directDownloadInfo(targetUrl, filename);
+        if (!info) return Promise.resolve(null);
+        ensureDlFrame();
+        if (ui && ui.dlBtn) {
+          ui.originalLabel = ui.originalLabel || ui.dlBtn.textContent;
+          ui.dlBtn.disabled = true;
+          ui.dlBtn.textContent = '下载中…';
+          if (ui.progWrap) ui.progWrap.classList.add('show');
+          if (ui.fallbackRow) { ui.fallbackRow.classList.remove('show'); ui.fallbackRow.innerHTML = ''; }
+          if (ui.progBar) { ui.progBar.classList.add('indeterminate'); ui.progBar.style.width = '40%'; }
+          if (ui.statusText) { ui.statusText.className = 'dl-status-text'; ui.statusText.textContent = '正在连接…'; }
+        }
+        const swReady = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
+        const a = document.createElement('a');
+        a.target = 'dlFrame';
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        if (!swReady) {
+          a.href = info.url;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          if (ui && ui.dlBtn) {
+            if (ui.progBar) { ui.progBar.classList.remove('indeterminate'); ui.progBar.style.width = '100%'; }
+            if (ui.statusText) ui.statusText.textContent = '已交给浏览器下载，看下载通知';
+            setTimeout(() => {
+              ui.dlBtn.textContent = ui.originalLabel;
+              ui.dlBtn.disabled = false;
+            }, 3000);
+          }
+          return new Promise(r => setTimeout(() => r(true), 700));
+        }
+        const token = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        const dlUrl = new URL('__dl', window.location.href);
+        dlUrl.searchParams.set('u', info.url);
+        dlUrl.searchParams.set('name', filename);
+        dlUrl.searchParams.set('token', token);
+        dlUrl.searchParams.set('type', expected || '');
+        if (info.chunk) dlUrl.searchParams.set('chunk', '1');
+        return new Promise(resolve => {
+          if (!state._dlPending) state._dlPending = {};
+          const pending = { ui, resolve, timer: null };
+          const armTimer = () => {
+            clearTimeout(pending.timer);
+            pending.timer = setTimeout(() => {
+              // No news for a while: the browser may still be saving
+              // it, we just cannot see it. Say so honestly.
+              const p2 = state._dlPending[token];
+              if (!p2) return;
+              delete state._dlPending[token];
+              if (ui && ui.dlBtn) {
+                if (ui.statusText) ui.statusText.textContent = '已交给浏览器下载，看下载通知';
+                ui.dlBtn.textContent = ui.originalLabel;
+                ui.dlBtn.disabled = false;
+              }
+              resolve(true);
+            }, 30000);
+          };
+          pending.armTimer = armTimer;
+          state._dlPending[token] = pending;
+          armTimer();
+          a.href = dlUrl.toString();
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        });
+      }
+
+      function handleSwDownloadMessage(data) {
+        if (!data || !data.token || !state._dlPending) return;
+        const pending = state._dlPending[data.token];
+        if (!pending) return;
+        if (data.kind === 'dl-progress') {
+          if (pending.armTimer) pending.armTimer();
+          const ui = pending.ui;
+          if (ui && ui.progBar && ui.statusText) {
+            if (data.total > 0) {
+              const percent = Math.min(100, Math.round((data.loaded / data.total) * 100));
+              ui.progBar.classList.remove('indeterminate');
+              ui.progBar.style.width = `${percent}%`;
+              ui.statusText.textContent = `正在下载 ${percent}%（${formatBytes(data.loaded)} / ${formatBytes(data.total)}）`;
+              if (ui.dlBtn) ui.dlBtn.textContent = `下载中 ${percent}%`;
+            } else {
+              ui.progBar.classList.add('indeterminate');
+              ui.statusText.textContent = `正在下载… 已获取 ${formatBytes(data.loaded)}`;
+            }
+          }
+        } else if (data.kind === 'dl-done') {
+          finishDirectDownload(data.token, true, '', data.loaded || 0);
+        } else if (data.kind === 'dl-error') {
+          finishDirectDownload(data.token, false, data.message || '', 0);
+        }
+      }
+
+      // ---- Page-download prefetch (images only) ----
+      // In page mode the file is fetched into the page before saving;
+      // fetching it ahead of the tap means the tap itself saves
+      // immediately instead of being swallowed after the fetch.
+      function queuePrefetchImage(idx) {
+        if (state.settings.downloadMode !== 'page') return;
+        const post = state.currentPost;
+        const item = post && post.media[idx];
+        if (!item || item.type !== 'image') return;
+        if (state.blobCache[idx]) return;
+        if (!state._prefetching) state._prefetching = {};
+        if (state._prefetching[idx]) return;
+        if (!state._prefetchQueue) state._prefetchQueue = [];
+        if (state._prefetchQueue.includes(idx)) return;
+        state._prefetchQueue.push(idx);
+        pumpPrefetchQueue();
+      }
+
+      function pumpPrefetchQueue() {
+        if (!state._prefetchQueue) return;
+        if (!state._prefetchActive) state._prefetchActive = 0;
+        while (state._prefetchActive < 2 && state._prefetchQueue.length) {
+          const idx = state._prefetchQueue.shift();
+          const post = state.currentPost;
+          const item = post && post.media[idx];
+          if (!item || item.type !== 'image' || state.blobCache[idx]) continue;
+          if (!state._prefetching) state._prefetching = {};
+          state._prefetchActive++;
+          const filename = buildDownloadFilename(post, item, idx, null);
+          state._prefetching[idx] = downloadMediaBlob(item.url, filename, null, 'image', false)
+            .then(result => {
+              if (state.currentPost !== post) {
+                try { URL.revokeObjectURL(result.blobUrl); } catch (e) {}
+                return;
+              }
+              state.blobCache[idx] = { blobUrl: result.blobUrl, blob: result.blob, filename, prefetched: true };
+              if (!state._prefetchOrder) state._prefetchOrder = [];
+              state._prefetchOrder.push(idx);
+              // Keep at most 8 prefetched originals in memory.
+              while (state._prefetchOrder.length > 8) {
+                const oldIdx = state._prefetchOrder.shift();
+                const entry = state.blobCache[oldIdx];
+                if (entry && entry.prefetched) {
+                  try { URL.revokeObjectURL(entry.blobUrl); } catch (e) {}
+                  delete state.blobCache[oldIdx];
+                }
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              delete state._prefetching[idx];
+              state._prefetchActive--;
+              pumpPrefetchQueue();
+            });
+        }
+      }
+
+      function schedulePrefetchAround(pos) {
+        const cards = pagerCards();
+        for (let i = pos - 1; i <= pos + 1; i++) {
+          const card = cards[i];
+          if (!card) continue;
+          const idx = Number(card.dataset.index);
+          queuePrefetchImage(idx);
+          const post = state.currentPost;
+          if (post && post.media[idx] && post.media[idx].livePhoto) queuePrefetchImage(idx - 1);
+        }
+      }
+
+      function setupPrefetchObserver() {
+        if (state._prefetchObserver) {
+          state._prefetchObserver.disconnect();
+          state._prefetchObserver = null;
+        }
+        if (state.settings.downloadMode !== 'page' || state.settings.browseMode === 'pager') return;
+        if (!('IntersectionObserver' in window)) return;
+        state._prefetchObserver = new IntersectionObserver(entries => {
+          entries.forEach(entry => {
+            if (!entry.isIntersecting) return;
+            const idx = Number(entry.target.dataset.index);
+            queuePrefetchImage(idx);
+            const post = state.currentPost;
+            if (post && post.media[idx] && post.media[idx].livePhoto) queuePrefetchImage(idx - 1);
+          });
+        }, { threshold: 0.35 });
+        pagerCards().forEach(card => state._prefetchObserver.observe(card));
       }
 
       async function triggerSingleDownload(idx, uiIdx = idx) {
@@ -4100,6 +4384,19 @@
 
         if (!dlBtn || !progWrap || !progBar || !statusText) return false;
 
+        if (state.settings.downloadMode === 'direct') {
+          const directOk = await startDirectDownload(
+            targetUrl, filename,
+            isImage ? 'image' : isAudio ? 'audio' : 'video',
+            { dlBtn, progWrap, progBar, statusText, fallbackRow, platform: post.platform, originalLabel: isImage ? '下载原图' : isAudio ? `下载${(item.ext || 'mp3').toUpperCase()}音频` : item.livePhoto ? '下载实况视频' : '下载视频' }
+          );
+          if (directOk !== null) {
+            if (directOk) await maybeSaveCover(post, item, idx, uiIdx);
+            return directOk;
+          }
+          // No helper address for this file: fall through to page download.
+        }
+
         // If already cached for the exact same filename, trigger immediately with fresh user gesture
         const cached = state.blobCache[idx];
         if (cached && cached.filename === filename && cached.blobUrl) {
@@ -4111,6 +4408,7 @@
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
+          cached.prefetched = false;
           showToast('已再次请求浏览器保存文件');
           await maybeSaveCover(post, item, idx, uiIdx);
           return true;
@@ -4538,6 +4836,18 @@
           });
         });
       }
+      if (el.downloadSeg) {
+        el.downloadSeg.querySelectorAll('[data-download-mode]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.settings.downloadMode = btn.dataset.downloadMode === 'page' ? 'page' : 'direct';
+            saveSettings();
+            applySettingsToUI();
+            applyBrowseMode(1);
+            setupPrefetchObserver();
+            showToast('设置已保存');
+          });
+        });
+      }
       if (el.pagerPrev) el.pagerPrev.addEventListener('click', () => goPager(state.pagerIndex - 1));
       if (el.pagerNext) el.pagerNext.addEventListener('click', () => goPager(state.pagerIndex + 1));
       if (el.pagerSlider) {
@@ -4674,6 +4984,11 @@
       });
 
       // Init
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          handleSwDownloadMessage(event.data);
+        });
+      }
       state.settings = loadSettings();
       applySettingsToUI();
       state.history = loadHistory();
@@ -4688,7 +5003,7 @@
     // (proper home-screen icon, no browser badge).
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=4').catch(() => {});
+        navigator.serviceWorker.register('sw.js?v=5').catch(() => {});
       });
     }
     // Standalone PWA (Gemini method): no manual fullscreen requests;
