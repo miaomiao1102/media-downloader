@@ -4147,6 +4147,7 @@
         if (!pending) return;
         delete state._dlPending[token];
         clearTimeout(pending.timer);
+        if (pending.watchdog) clearTimeout(pending.watchdog);
         const { ui, resolve } = pending;
         if (ui && ui.dlBtn) {
           if (ok) {
@@ -4177,6 +4178,21 @@
       // Returns true/false when direct download handled it, or null
       // when this file has no helper address and the caller should
       // use the page-download path instead.
+      // The page can update faster than the service worker. Only route
+      // downloads through the worker after it answers a ping with the
+      // current version; an older worker does not know /__dl and would
+      // swallow the request silently.
+      const SW_DL_VERSION = 6;
+      function pingSwDownload() {
+        if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) {
+          state._swDlReady = false;
+          return;
+        }
+        try {
+          navigator.serviceWorker.controller.postMessage({ kind: 'dl-ping' });
+        } catch (e) { state._swDlReady = false; }
+      }
+
       function startDirectDownload(targetUrl, filename, expected, ui) {
         const info = directDownloadInfo(targetUrl, filename);
         if (!info) return Promise.resolve(null);
@@ -4190,7 +4206,7 @@
           if (ui.progBar) { ui.progBar.classList.add('indeterminate'); ui.progBar.style.width = '40%'; }
           if (ui.statusText) { ui.statusText.className = 'dl-status-text'; ui.statusText.textContent = '正在连接…'; }
         }
-        const swReady = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
+        const swReady = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller && state._swDlReady === true;
         const a = document.createElement('a');
         a.target = 'dlFrame';
         a.rel = 'noopener';
@@ -4219,7 +4235,7 @@
         if (info.chunk) dlUrl.searchParams.set('chunk', '1');
         return new Promise(resolve => {
           if (!state._dlPending) state._dlPending = {};
-          const pending = { ui, resolve, timer: null };
+          const pending = { ui, resolve, timer: null, sawProgress: false };
           const armTimer = () => {
             clearTimeout(pending.timer);
             pending.timer = setTimeout(() => {
@@ -4239,6 +4255,35 @@
           pending.armTimer = armTimer;
           state._dlPending[token] = pending;
           armTimer();
+          // Watchdog: if the worker reports no progress at all within
+          // 6s, it almost certainly never started (stale worker, lost
+          // request). Fall back to the plain helper link so the tap
+          // still downloads instead of doing nothing.
+          pending.watchdog = setTimeout(() => {
+            const p3 = state._dlPending[token];
+            if (!p3 || p3.sawProgress) return;
+            delete state._dlPending[token];
+            clearTimeout(p3.timer);
+            state._swDlReady = false;
+            pingSwDownload();
+            const a2 = document.createElement('a');
+            a2.target = 'dlFrame';
+            a2.rel = 'noopener';
+            a2.style.display = 'none';
+            a2.href = info.url;
+            document.body.appendChild(a2);
+            a2.click();
+            document.body.removeChild(a2);
+            if (ui && ui.dlBtn) {
+              if (ui.progBar) { ui.progBar.classList.remove('indeterminate'); ui.progBar.style.width = '100%'; }
+              if (ui.statusText) ui.statusText.textContent = '已改用普通直连下载，看下载通知';
+              setTimeout(() => {
+                ui.dlBtn.textContent = ui.originalLabel;
+                ui.dlBtn.disabled = false;
+              }, 3000);
+            }
+            resolve(true);
+          }, 6000);
           a.href = dlUrl.toString();
           document.body.appendChild(a);
           a.click();
@@ -4247,10 +4292,16 @@
       }
 
       function handleSwDownloadMessage(data) {
+        if (data && data.kind === 'dl-pong') {
+          state._swDlReady = data.version >= SW_DL_VERSION;
+          return;
+        }
         if (!data || !data.token || !state._dlPending) return;
         const pending = state._dlPending[data.token];
         if (!pending) return;
         if (data.kind === 'dl-progress') {
+          pending.sawProgress = true;
+          if (pending.watchdog) clearTimeout(pending.watchdog);
           if (pending.armTimer) pending.armTimer();
           const ui = pending.ui;
           if (ui && ui.progBar && ui.statusText) {
@@ -4988,6 +5039,14 @@
         navigator.serviceWorker.addEventListener('message', (event) => {
           handleSwDownloadMessage(event.data);
         });
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          state._swDlReady = false;
+          pingSwDownload();
+        });
+        pingSwDownload();
+        if (navigator.serviceWorker.ready) {
+          navigator.serviceWorker.ready.then(() => pingSwDownload()).catch(() => {});
+        }
       }
       state.settings = loadSettings();
       applySettingsToUI();
@@ -5003,7 +5062,7 @@
     // (proper home-screen icon, no browser badge).
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=5').catch(() => {});
+        navigator.serviceWorker.register('sw.js?v=6').catch(() => {});
       });
     }
     // Standalone PWA (Gemini method): no manual fullscreen requests;

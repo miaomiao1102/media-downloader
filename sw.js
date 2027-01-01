@@ -1,4 +1,4 @@
-// Service worker v5: makes the page installable as an app, and acts
+// Service worker v6: makes the page installable as an app, and acts
 // as the download middleman for direct downloads: the browser still
 // takes over the actual saving (first tap works), but the file
 // streams through here so the page gets real progress + completion.
@@ -13,6 +13,15 @@ self.addEventListener('activate', (event) => {
       .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
+});
+
+// Version handshake: the page only routes downloads through this
+// worker after it answers a ping, so a stale worker never swallows
+// a download request it does not understand.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.kind === 'dl-ping' && event.source) {
+    event.source.postMessage({ kind: 'dl-pong', version: 6 });
+  }
 });
 
 async function notifyClients(message) {
